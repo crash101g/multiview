@@ -183,12 +183,12 @@ auto_reload = yes      ; reload web feeds that don't start or show a player erro
 
 ### Terminal logs
 
-The browser engine (Chromium) prints a lot of `ERROR` lines that are harmless: D-Bus being blocked by the sandbox, WebRTC `.local` names, STUN timeouts, data channels closing. `log_level` (or `--logs=LEVEL` for one run) controls how much of it you see. multiview's own `multiview: ...` messages always show.
+The browser engine (Chromium) prints a lot of `ERROR` lines that are harmless: D-Bus being blocked by the sandbox, WebRTC `.local` names, STUN timeouts, data channels closing, `WebGL blocklisted` when there's no GPU. `log_level` (or `--logs=LEVEL` for one run) controls how much of it you see. multiview's own `multiview: ...` messages always show.
 
 | `log_level` | Shows |
 | --- | --- |
 | `all` | everything, including Qt's startup banner |
-| `important` (default) | real errors only. Known-harmless lines and the startup banner are hidden; dropped WebRTC upload packets (`error 11`) are summed up once a minute |
+| `important` (default) | real errors only. Known-harmless lines and the startup banner are hidden; dropped WebRTC upload packets (`error 11`) are summed up once a minute, and libEGL's no-GPU warnings become one `multiview:` line |
 | `fatal` / `critical` | only crashes (Chromium `FATAL`) |
 | `none` | nothing from the browser engine |
 
@@ -258,7 +258,8 @@ The sandbox picks up pip `--user` packages, so the same install works for sandbo
 
 ## Notes
 
-- **Wayland (GNOME, KDE, COSMIC):** VLC can only draw into an X11 window, so when any feed uses VLC, multiview runs through XWayland automatically. With only web feeds it runs natively.
+- **Wayland (GNOME, KDE, COSMIC):** multiview runs through XWayland, except in the sandbox's no-X11 mode (libmpv cameras, no VLC feed; see [No X11 access](#no-x11-access-cameras-through-libmpv)), which runs natively on Wayland. VLC can only draw into an X11 window, so a VLC feed always means XWayland. Runs without the sandbox (`--no-sandbox`, `sandbox = no`, or a sandbox that fails to start) use XWayland too, since the no-X11 mode only adds safety inside the sandbox. To try native Wayland anyway: `QT_QPA_PLATFORM=wayland ./multiview.py ...`.
+- **NVIDIA on Wayland:** Qt WebEngine 6.4 (Ubuntu 24.04 / Pop!_OS) can't draw on native Wayland with the NVIDIA driver. The terminal fills with `eglCreateContext failed with error EGL_BAD_CONTEXT` and the feeds stay blank. That's why runs without the sandbox use XWayland. In the sandbox's no-X11 mode the browser engine gets no NVIDIA GPU (only `/dev/dri` is passed in), so pages draw on the CPU and video plays fine. The terminal says `multiview: the browser engine has no GPU here ...` once; `--logs=all` shows libEGL's `failed to create dri2 screen` and Chromium's `WebGL blocklisted` lines behind it. Installing `qt6-wayland` doesn't fix this, and multiview doesn't need it.
 - Web views share one private, in-memory profile. Nothing is saved to disk between runs.
 - multiview is a viewer. It doesn't download, record or re-share anything. Only watch streams you have the right to watch.
 
