@@ -148,7 +148,8 @@ sandbox = yes
 ; how much browser-engine (Chromium) logging to show in the terminal:
 ;   all       = everything
 ;   important = (default) hide the known-harmless lines (D-Bus, .local, STUN,
-;               data-channel close); show a once-a-minute summary of dropped WebRTC uploads
+;               data-channel close, no-GPU/WebGL); show a once-a-minute summary of
+;               dropped WebRTC uploads and a one-line note when there's no GPU
 ;   fatal     = only crashes (Chromium FATAL)        (critical = same thing)
 ;   none      = no browser-engine output at all
 ; multiview's own messages always show.
@@ -245,6 +246,7 @@ def enter_sandbox():
     if problem:
         SANDBOX_STATE = problem
         _use_unsandboxed_cache()
+        _back_to_xwayland()
         print(f"multiview: WARNING - running WITHOUT the sandbox: {problem}\n"
               "           (use --no-sandbox or sandbox = no in multiview.ini to hide this)")
         return
@@ -424,10 +426,13 @@ def _needs_x11(url):
 LINUX = sys.platform.startswith("linux")
 NEED_X11 = LINUX and any(_needs_x11(s) for s in SOURCES)
 # Run without X11 at all: only when asked for (libmpv cameras), on a Wayland desktop,
-# and when no feed needs X11. Qt then runs natively on Wayland and the sandbox gets
-# no X11 access (socket files hidden + Landlock blocks the abstract X socket).
+# when no feed needs X11, and inside the sandbox. Qt then runs natively on Wayland and
+# the sandbox gets no X11 access (socket files hidden + Landlock blocks the abstract
+# X socket). Without the sandbox that buys nothing, so those runs use XWayland.
 NO_X11 = (LINUX and MPV_MODE == "lib" and not NEED_X11
-          and bool(os.environ.get("WAYLAND_DISPLAY")))
+          and bool(os.environ.get("WAYLAND_DISPLAY"))
+          and (SANDBOX_STATE == "on" or _sandbox_wanted()))
+_X11_ENV = {k: os.environ.get(k) for k in ("DISPLAY", "XAUTHORITY")}
 if NEED_X11:
     # Pop!_OS COSMIC etc. are Wayland: run Qt through XWayland so VLC/mpv can embed.
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
@@ -438,6 +443,26 @@ elif NO_X11:
     os.environ["QT_QPA_PLATFORM"] = "wayland"
     os.environ.pop("DISPLAY", None)                 # nothing in here should try X11
     os.environ.pop("XAUTHORITY", None)
+elif LINUX and os.environ.get("WAYLAND_DISPLAY"):
+    # Everything else on Wayland goes through XWayland. Qt WebEngine 6.4 on native
+    # Wayland with the NVIDIA driver loops on "eglCreateContext failed with error
+    # EGL_BAD_CONTEXT" and the video never draws. XWayland works on every driver.
+    # QT_QPA_PLATFORM=wayland still overrides this.
+    os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+
+
+def _back_to_xwayland():
+    """The sandbox was wanted but can't start: undo the no-X11 setup, since a run
+    without the sandbox gains nothing from it (see NO_X11 above)."""
+    global NO_X11
+    if not NO_X11:
+        return
+    NO_X11 = False
+    os.environ.pop("MULTIVIEW_NO_X11", None)
+    os.environ["QT_QPA_PLATFORM"] = "xcb"
+    for key, value in _X11_ENV.items():
+        if value:
+            os.environ[key] = value
 
 
 def block_abstract_sockets():
@@ -488,7 +513,17 @@ HARMLESS = [
     (b"socket_manager.cc", b".local."),                     # WebRTC mDNS names, no mDNS here
     (b"dcsctp_transport.cc", b"WRONG_SEQUENCE"),            # data channel closed after its peer
     (b"stun_port.cc", b"Binding request timed out"),        # mostly IPv6 with no IPv6 route
+    # No GPU for the browser engine (see NO_GPU_TEXT): pages asking for WebGL get none
+    (b"context_group.cc", b"blocklisted"),
+    (b"command_buffer_proxy_impl.cc", b"kTransientFailure"),
 ]
+# libEGL finding no GPU it can use. In the sandbox with the NVIDIA driver: only /dev/dri
+# is passed in, not /dev/nvidia*, so Chromium draws on the CPU. Video still plays (Qt
+# WebEngine decodes it on the CPU anyway), and giving it the NVIDIA GPU on native
+# Wayland would bring back the EGL_BAD_CONTEXT failure. Shown once as a summary.
+NO_GPU_TEXT = [b"libEGL warning:", b"pci id for fd ", b"failed to create dri2 screen"]
+NO_GPU_NOTE = (b"multiview: the browser engine has no GPU here (e.g. NVIDIA in the sandbox)"
+               b" - pages draw on the CPU; video still plays. --logs=all shows the details.\n")
 UDP_FULL = (b"stun_port.cc", b"failed with error 11")      # EAGAIN: outgoing UDP buffer full
 # Known-harmless lines from other libraries (hidden at important and fatal)
 HARMLESS_TEXT = [
@@ -500,6 +535,7 @@ HARMLESS_TEXT = [
 def _log_filter(level, read_fd, out_fd):
     """Reads everything native code writes to stderr and passes on what `level` allows."""
     dropped, last_report = 0, time.monotonic()
+    gpu_noted = False
     # Qt's startup banner (GL type, Init Parameters) is information, not an error:
     # skip from "qt.webenginecontext:" to the blank line after the parameter list.
     banner, banner_lines, in_params = False, 0, False
@@ -520,6 +556,11 @@ def _log_filter(level, read_fd, out_fd):
                 show = False
             elif not m and any(t in line for t in HARMLESS_TEXT):
                 show = False
+            elif not m and level == "important" and any(t in line for t in NO_GPU_TEXT):
+                show, line = not gpu_noted, NO_GPU_NOTE
+                gpu_noted = True
+            elif not m and level == "important" and gpu_noted and not line.strip():
+                show = False                        # libEGL leaves blank lines between them
             elif m and level == "fatal":
                 show = m.group(1) == b"FATAL"
             elif m:
