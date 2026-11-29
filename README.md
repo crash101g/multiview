@@ -109,6 +109,36 @@ The window title tells you which mode you're in: `multiview - 4 feeds` is sandbo
 - **macOS** uses the built-in `sandbox-exec` with `multiview.sb` (blocks your home folder except the files multiview needs, and blocks AppleScript control of other apps). Apple labels `sandbox-exec` deprecated, but it is the same sandbox engine macOS and Chrome rely on. Untested so far: if web tiles stay blank inside it, Chromium's own sandbox may not start inside another one. Try `QTWEBENGINE_DISABLE_SANDBOX=1 ./multiview.py`, which keeps the outer sandbox only.
 - What it can't stop: the app still needs the network, so a compromised page could still reach other devices on your LAN. Camera passwords in `multiview.ini` are inside the box, because the app needs them.
 
+### Verified: what the sandbox does
+
+These were checked from outside the sandbox, on Pop!_OS 24.04 (COSMIC, Wayland, NVIDIA, Qt WebEngine 6.4) with two web feeds playing in no-X11 mode, by looking at each running process in `/proc`.
+
+| Check | Result |
+| --- | --- |
+| Chromium's renderer sandbox | **On.** Each page's renderer runs with a seccomp-bpf filter (`Seccomp: 2`, `NoNewPrivs: 1`), in its own user, PID and **network** namespace. Pages can't open files or network connections directly. |
+| Outer bwrap sandbox | **On.** The app runs in its own user, mount and PID namespaces. |
+| Your home folder | **Hidden.** `~/.ssh`, `~/Documents`, `~/.local/share/keyrings` and browser profiles aren't there. Home is an empty tmpfs that's thrown away after each run. Only the `WidevineCdm` folders are mounted in, read-only. |
+| multiview's own folder | **Read-only.** Writing into it fails with `Read-only file system`, so a compromised page can't change the code for the next run. |
+| Session D-Bus | **Hidden.** |
+| X11 | **Hidden** (no-X11 mode): no `/tmp/.X11-unix` sockets. |
+| NVIDIA devices (`/dev/nvidia*`) | **Not passed in** (only `/dev/dri`). |
+
+How much this counts for:
+
+- The building blocks are well proven. The renderer sandbox is the same one Chrome uses, and bubblewrap is what Flatpak uses. multiview's own configuration of them hasn't had an outside security review.
+- Chromium's renderer sandbox runs even with `--no-sandbox`. The outer bwrap layer is what multiview adds, and it matters when an exploit gets out of the renderer. It's worth having because Qt WebEngine 6.4 is built on a 2022 Chromium with limited security updates, and ad-heavy embed sites are a likely place to meet a browser exploit.
+- Still reachable from inside: the network (other devices on your LAN), the PipeWire/Pulse audio socket (which can include the microphone), and the Wayland display. Wayland doesn't let one app read other apps' windows or keystrokes. A Linux kernel exploit would get past both layers.
+
+To check on your own machine, start multiview, then in another terminal:
+
+```bash
+# renderers: expect "NoNewPrivs: 1" and "Seccomp: 2"
+for p in $(pgrep -f -- '--type=renderer'); do grep -E 'NoNewPrivs|Seccomp:' /proc/$p/status; done
+# the sandboxed app's view of your home folder (a short list of empty folders)
+P=$(for p in $(pgrep -f multiview.py); do [ "$(readlink /proc/$p/ns/mnt)" != "$(readlink /proc/self/ns/mnt)" ] && echo $p; done | tail -1)
+ls -A /proc/$P/root$HOME
+```
+
 ### No X11 access: cameras through libmpv
 
 A camera tile can run a separate `mpv` that draws into the tile through X11, which means the sandbox has to let the app reach your X server. Anything that can talk to X11 can read the clipboard, see keys typed into other X11 apps, and send keystrokes to other windows. That's the biggest remaining hole in the sandbox.
