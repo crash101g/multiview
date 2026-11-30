@@ -35,6 +35,8 @@ Usage:
   ./multiview.py --logs=LEVEL ...     # terminal noise: all, important (default), fatal or none (also: log_level =)
   ./multiview.py --webrtc ...         # allow WebRTC peer-to-peer in web feeds this run (off by default;
                                       #   also: webrtc = on). --no-webrtc forces it off
+  ./multiview.py --jitless ...        # extra hardening: page JavaScript without the JIT compiler this run
+                                      #   (feeds start ~3x slower; also: jitless = yes). --no-jitless forces it off
   ./multiview.py --no-auto-reload ... # don't reload web feeds that fail to play (also: auto_reload = no)
   ./multiview.py --mpv-process ...    # cameras through a separate mpv (needs X11) for this run
                                       #   (default: libmpv when python-mpv is installed;
@@ -158,6 +160,14 @@ log_level = important
 ; connections (stops P2P video sharing / upload and local-IP leaks).
 ; If a web feed won't play, it may need WebRTC: set webrtc = on (or run with --webrtc).
 webrtc = off
+; extra hardening: run page JavaScript without the JIT compiler (V8 --jitless).
+; Bugs in the JIT are one of the most common ways browser exploits get in, and
+; the bundled engine is old, so this removes a big class of attacks. The cost:
+; feeds take about 3x longer to start (about 1 minute instead of 20 s), and
+; WebAssembly is off. Once playing, video and CPU use are the same. While on,
+; auto-reload waits at least 90 s, so the slow start isn't cut off.
+; no (default) = normal speed; the sandbox already protects you.
+jitless = no
 ; reload a web feed by itself if no video has started playing after
 ; auto_reload_after seconds, or if its player shows an error (e.g. "problem
 ; providing access to protected content"); the wait grows with each try, and it
@@ -346,6 +356,7 @@ def load_config():
         "stagger_auto": cfg.get("options", "stagger", fallback="auto").strip().lower() == "auto",
         "log_level": cfg.get("options", "log_level", fallback="important").strip().lower(),
         "webrtc": cfg.getboolean("options", "webrtc", fallback=False),
+        "jitless": cfg.getboolean("options", "jitless", fallback=False),
         "auto_reload": cfg.getboolean("options", "auto_reload", fallback=True),
         "auto_reload_after": max(5.0, cfg.getfloat("options", "auto_reload_after", fallback=20.0)),
         "auto_reload_tries": max(1, cfg.getint("options", "auto_reload_tries", fallback=3)),
@@ -379,6 +390,16 @@ if "--webrtc" in sys.argv:
     OPTS["webrtc"] = True
 if "--no-webrtc" in sys.argv:
     OPTS["webrtc"] = False
+if "--jitless" in sys.argv:
+    OPTS["jitless"] = True
+if "--no-jitless" in sys.argv:
+    OPTS["jitless"] = False
+# Without the JIT, player scripts start about 3x slower (~55-65 s instead of ~20 s,
+# measured with two live web feeds). A shorter wait makes auto-reload restart a feed
+# before it finishes starting, again and again.
+JITLESS_MIN_WAIT = 90.0
+if OPTS["jitless"]:
+    OPTS["auto_reload_after"] = max(OPTS["auto_reload_after"], JITLESS_MIN_WAIT)
 if "--auto-reload" in sys.argv:
     OPTS["auto_reload"] = True
 if "--no-auto-reload" in sys.argv:
@@ -1971,6 +1992,12 @@ def main():
             add_chromium_flag("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
             print("multiview: WebRTC off (web feeds can't open peer-to-peer connections;\n"
                   "           if a feed won't play, try webrtc = on in multiview.ini or --webrtc)")
+        if OPTS["jitless"]:
+            # V8 interpreter only: no JIT-compiled machine code, so JIT bugs can't be
+            # exploited. Also turns off WebAssembly.
+            add_chromium_flag("--js-flags=--jitless")
+            print(f"multiview: JIT off (extra hardening) - feeds take about a minute to start;\n"
+                  f"           auto-reload waits {int(OPTS['auto_reload_after'])} s. jitless = no for normal speed")
     # Name the app "multiview" in the taskbar / dock instead of "python3":
     # Wayland uses the desktop file name as the app_id, X11 uses the app name
     # for WM_CLASS.

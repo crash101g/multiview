@@ -207,6 +207,7 @@ lock_navigation = yes  ; stop ads redirecting a feed to another site
 extra_lists =          ; more filter-list URLs, comma separated
 log_level = important  ; terminal noise: all, important, fatal (or critical), none
 webrtc = off           ; on = allow web feeds to open peer-to-peer connections
+jitless = no           ; yes = extra hardening, feeds start ~3x slower (see below)
 stagger = auto         ; start web feeds one at a time (or a number of seconds)
 auto_reload = yes      ; reload web feeds that don't start or show a player error
 ```
@@ -229,6 +230,24 @@ The browser engine (Chromium) prints a lot of `ERROR` lines that are harmless: D
 WebRTC is **off by default**. Some streaming sites use it to share video between viewers peer-to-peer, which uses your upload bandwidth and can reveal your IP address to other viewers. With it off, multiview removes the WebRTC API from every page and frame and stops the engine sending UDP, so those sites fall back to normal downloads. Cameras (mpv) aren't affected.
 
 If a web feed won't play, it may genuinely need WebRTC. Turn it back on with `webrtc = on` in `multiview.ini`, or for one run with `--webrtc`. (`--no-webrtc` forces it off for one run when the ini says `on`.)
+
+### JIT-off hardening (`jitless`, off by default)
+
+Web pages run JavaScript, for example the video player. To make it fast, the browser engine normally *compiles* it into machine code while the page runs (the **JIT**, "just-in-time" compiler). The JIT is very complex, and bugs in it are one of the most common ways real browser exploits get in: a malicious ad feeds it tricky code so it produces harmful machine code. `jitless = yes` turns the JIT off, so JavaScript is only interpreted, and that whole class of attacks has nothing to aim at. Microsoft Edge's "enhanced security" mode does the same thing.
+
+Why it's **off by default**: without the JIT, player scripts run several times slower, so feeds take about **3× longer to start**. Measured with two live web feeds: about 20 s normally, about 55-65 s with `jitless = yes`. Once a feed is playing there's no difference: same picture, same CPU use. WebAssembly is also off in this mode (the tested players didn't need it). The sandbox already contains a page that breaks out of the browser engine, so for everyday use the faster start wins.
+
+When to turn it on:
+
+- you're watching an unfamiliar or especially ad-heavy site;
+- the browser engine is old and missing security fixes (Qt WebEngine 6.4 on Ubuntu / Pop!_OS 24.04 is Chromium 102, with fixes up to 108);
+- you're running without the sandbox, and you don't mind waiting about a minute for feeds to start.
+
+```ini
+jitless = yes          ; or for one run: ./multiview.py --jitless ...  (--no-jitless forces it off)
+```
+
+While it's on, auto-reload waits at least **90 s** before reloading a feed (`auto_reload_after` is raised if it's lower). Otherwise the normal 20 s wait would restart each feed before it finished starting, over and over. The terminal says `multiview: JIT off (extra hardening) ...` so you know which mode you're in.
 
 ### One feed at a time (`stagger = auto`, the default)
 
