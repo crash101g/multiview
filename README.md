@@ -65,6 +65,8 @@ sed "s|@DIR@|$PWD|g" multiview-non-sandboxed.desktop > ~/.local/share/applicatio
 
 Started from the launcher, multiview plays the feeds listed under `[feeds]` in `multiview.ini`. If you move the folder, run the command again.
 
+To give a favourite set of feeds its own icon that you can pin to the dock, see [One-click launcher for a set of feeds](docs/preset-launcher.md).
+
 **macOS** (with [Homebrew](https://brew.sh))
 
 ```bash
