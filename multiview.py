@@ -2021,10 +2021,15 @@ def main():
                   f"           auto-reload waits {int(OPTS['auto_reload_after'])} s. jitless = no for normal speed")
     # Name the app "multiview" in the taskbar / dock instead of "python3":
     # Wayland uses the desktop file name as the app_id, X11 uses the app name
-    # for WM_CLASS.
-    app = QApplication(["multiview"] + sys.argv[1:])
+    # for WM_CLASS. A launcher with its own .desktop file can set MULTIVIEW_APP_ID
+    # to that file's name so the dock groups the window under its icon. The app
+    # name stays "multiview" (it also names Qt's data folders).
+    app_id = os.environ.get("MULTIVIEW_APP_ID", "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", app_id):
+        app_id = "multiview"
+    app = QApplication([app_id] + sys.argv[1:])
     app.setApplicationName("multiview")
-    app.setDesktopFileName("multiview")
+    app.setDesktopFileName(app_id)
     if len(SOURCES) < 1:
         QMessageBox.information(None, "multiview",
                                 f"No feeds given.\n\nPass 2-4 URLs on the command line, "
