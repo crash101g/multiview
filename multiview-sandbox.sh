@@ -102,9 +102,9 @@ Linux)
     [ -n "$wv" ] && [ -f "$wv" ] && args+=(--ro-bind "$wv" "$wv")
     shopt -u nullglob
 
-    [ -n "${MULTIVIEW_SANDBOX_DEBUG:-}" ] && printf '%q ' bwrap "${args[@]}" python3 "$HERE/multiview.py" "$@" >&2 && echo >&2
+    [ -n "${MULTIVIEW_SANDBOX_DEBUG:-}" ] && printf '%q ' bwrap "${args[@]}" "${MULTIVIEW_PYTHON:-python3}" "$HERE/multiview.py" "$@" >&2 && echo >&2
     echo "multiview: running inside the bwrap sandbox" >&2
-    exec bwrap "${args[@]}" python3 "$HERE/multiview.py" "$@"
+    exec bwrap "${args[@]}" "${MULTIVIEW_PYTHON:-python3}" "$HERE/multiview.py" "$@"
     ;;
 
 # ---------------------------------------------------------------------- macOS

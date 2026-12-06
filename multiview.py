@@ -418,10 +418,15 @@ SOURCES = [fix_camera_url(s) for s in (_cli or _ini_feeds)[:4]]
 #             Always on macOS, where a separate process can't draw into our window; on
 #             Linux with camera_player = libmpv, so nothing needs X11.
 def _have_libmpv():
+    # Only check that python-mpv and libmpv are installed: importing mpv here would
+    # load libmpv and its codecs (~40 MB) even when no feed is a camera. The
+    # camera tile imports it when it is needed.
+    import ctypes.util
+    import importlib.util
     try:
-        import mpv  # noqa: F401  (python-mpv; loads libmpv)
-        return True
-    except (ImportError, OSError):
+        return (importlib.util.find_spec("mpv") is not None
+                and ctypes.util.find_library("mpv") is not None)
+    except (ImportError, ValueError, OSError):
         return False
 
 
@@ -788,11 +793,18 @@ try:
 except ImportError:
     HAVE_WEB = False
 
-try:
-    import vlc
-    HAVE_VLC = True
-except Exception:
-    HAVE_VLC = False
+def _have_vlc():
+    # Check only; the VLC tile imports vlc when a direct-stream feed needs it.
+    # python-vlc finds libvlc itself (VLC.app on macOS, PYTHON_VLC_LIB_PATH, ...),
+    # so only check for the package here; a missing libvlc shows up at that import.
+    import importlib.util
+    try:
+        return importlib.util.find_spec("vlc") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+HAVE_VLC = _have_vlc()
 
 import shutil                                                                              # noqa: E402
 import socket                                                                              # noqa: E402
@@ -1042,6 +1054,9 @@ if HAVE_WEB:
         global _PROFILE, _INTERCEPTOR
         if _PROFILE is None:
             _PROFILE = QWebEngineProfile.defaultProfile()
+            # Live feeds never reuse what they download, and this profile keeps its
+            # HTTP cache in RAM: don't keep one.
+            _PROFILE.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
             _PROFILE.downloadRequested.connect(_refuse_download)
             if BLOCKER:
                 _INTERCEPTOR = AdInterceptor()
@@ -1235,8 +1250,13 @@ class Player:
         if self.kind == "web" and not HAVE_WEB:
             raise RuntimeError("PyQt6-WebEngine is not installed "
                                "(sudo apt install python3-pyqt6.qtwebengine)")
-        if self.kind == "vlc" and not HAVE_VLC:
-            raise RuntimeError("python-vlc is not installed (sudo apt install vlc python3-vlc)")
+        if self.kind == "vlc":
+            try:
+                if not HAVE_VLC:
+                    raise ImportError("no python-vlc")
+                import vlc  # noqa: F401  (loads libvlc; only when a feed needs VLC)
+            except Exception:
+                raise RuntimeError("python-vlc is not installed (sudo apt install vlc python3-vlc)")
 
         if self.kind == "web":
             self.widget = QWebEngineView(parent)
@@ -1292,6 +1312,7 @@ class Player:
             self.widget = QFrame(parent)
             self.widget.setStyleSheet("background:black;")
             self.widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+            import vlc  # already loaded above; this just binds the name here
             self.inst = vlc.Instance("--no-xlib", "--network-caching=1000", "--quiet")
             self.mp = self.inst.media_player_new()
             wid = int(self.widget.winId())
@@ -2000,10 +2021,15 @@ def main():
                   f"           auto-reload waits {int(OPTS['auto_reload_after'])} s. jitless = no for normal speed")
     # Name the app "multiview" in the taskbar / dock instead of "python3":
     # Wayland uses the desktop file name as the app_id, X11 uses the app name
-    # for WM_CLASS.
-    app = QApplication(["multiview"] + sys.argv[1:])
+    # for WM_CLASS. A launcher with its own .desktop file can set MULTIVIEW_APP_ID
+    # to that file's name so the dock groups the window under its icon. The app
+    # name stays "multiview" (it also names Qt's data folders).
+    app_id = os.environ.get("MULTIVIEW_APP_ID", "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", app_id):
+        app_id = "multiview"
+    app = QApplication([app_id] + sys.argv[1:])
     app.setApplicationName("multiview")
-    app.setDesktopFileName("multiview")
+    app.setDesktopFileName(app_id)
     if len(SOURCES) < 1:
         QMessageBox.information(None, "multiview",
                                 f"No feeds given.\n\nPass 2-4 URLs on the command line, "
